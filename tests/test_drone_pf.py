@@ -241,3 +241,14 @@ def test_dead_zone_keeps_particles_outside_the_view():
         assert abs(float(w.exp()[0, 1]) - left) < 1e-4
     seen = pf.update(torch.full((1, 2), -np.log(2.0)), X, F * 80, o, geom)[0]      # real evidence still decides
     assert float(seen.exp()[0, 0]) > 0.99
+
+
+def test_network_in_chunks_gives_the_same_gradient():
+    torch.manual_seed(0)
+    pf, x, g = DronePF(ObsNet(width=8, depth=2)), torch.rand(2, 5, 3, 16, 16), []
+    for chunk in (0, 3):
+        pf.zero_grad()
+        F, o = pf.scores(x, chunk)
+        (F.square().mean() + o.sum()).backward()
+        g.append(torch.cat([p.grad.flatten() for p in pf.net.parameters()]))
+    assert torch.allclose(g[0], g[1], atol=1e-6)

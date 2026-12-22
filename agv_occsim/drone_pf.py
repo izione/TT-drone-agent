@@ -58,6 +58,7 @@ import math
 import numpy as np
 import torch
 import torch.nn as nn
+from torch.utils.checkpoint import checkpoint
 
 from .drone_env import DroneEnv
 from .obs_model import ObsNet, score
@@ -113,10 +114,16 @@ class DronePF(nn.Module):
         self.resample = resample
 
     # ------------------------------------------------------------------ pieces
-    def scores(self, images):
-        """images (B, T, 3, H, W) in [0, 1] -> F (B, T, H, W), outside (B, T)."""
+    def scores(self, images, chunk: int = 0):
+        """images (B, T, 3, H, W) in [0, 1] -> F (B, T, H, W), outside (B, T). chunk > 0: with gradient, the network runs on
+        ``chunk`` images at a time and once more in the backward pass instead of storing its activations (about
+        14 MB per 64 px image at width 32): same result, less memory, about a third more time in the network."""
         B, T = images.shape[:2]
-        F, o = self.net(images.flatten(0, 1))
+        x = images.flatten(0, 1)
+        if chunk and torch.is_grad_enabled():
+            F, o = (torch.cat(a) for a in zip(*(checkpoint(self.net, c, use_reentrant=False) for c in x.split(chunk))))
+        else:
+            F, o = self.net(x)
         return F.float().unflatten(0, (B, T)), o.float().unflatten(0, (B, T))
 
     @torch.no_grad()

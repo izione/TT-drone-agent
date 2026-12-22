@@ -51,7 +51,7 @@ python -m pytest
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-python -m pip install torch --index-url https://download.pytorch.org/whl/cu128      # 자기 GPU에 맞는 주소는 pytorch.org에서 확인
+python -m pip install torch --index-url https://download.pytorch.org/whl/cu126      # RTX 2070 등. 다른 GPU는 pytorch.org에서 확인
 python -m pip install -r requirements.txt -r requirements-train.txt -r requirements-notebook.txt
 python -c "import torch; print(torch.cuda.is_available())"                          # True여야 한다
 jupyter lab colab
@@ -60,6 +60,18 @@ jupyter lab colab
 - **Colab에서 하던 것 이어 하기:** Drive의 `agv_occsim_obs` 폴더 안의 파일을 `colab/runs_obs/`에 넣는다. `pre.pt`만 있으면 2단계를 새로 학습하고, `state_trans.pt`까지 있으면(설정이 같을 때) 학습한 곳부터 이어진다.
   `seq_*.npz`가 있으면 데이터도 다시 만들지 않는다.
 - 첫 설정 셀이 `장치:` 뒤에 GPU 이름을 출력하는지 확인한다.
+
+### RTX 2070 (8 GB)
+
+기본값이 8 GB에 맞춰져 있다. 아래 값은 저장되는 텐서의 크기로 계산한 것이고, 2070에서 잰 것이 아니다. 실제 최댓값은 로그의 `gpu_peak`(DPF), `GPU peak`(policy)에 나온다.
+
+| 학습 | 계산한 메모리 | 맞추는 방법 |
+|---|---|---|
+| 1단계, 2단계 (노트북) | 약 3 GB 이하 | 그대로 |
+| 3단계 (`train_drone_pf.py`) | 그대로면 약 8.2 GB → 약 1 GB | `--net-chunk 50`(기본): 이미지 50장씩 계산하고 역전파 때 다시 계산한다. 결과는 같고 조금 느리다 |
+| policy (`train_drone_policy.py`) | 그대로면 약 16 GB → 약 4 GB | `--accum 4`(기본): 배치 32를 8개씩 네 번에 나눠 기울기를 더한다 |
+
+메모리가 부족하면(`CUDA out of memory`) `--net-chunk 25`, `--accum 8`로 줄인다. 다른 프로그램이 GPU를 쓰고 있지 않은지도 확인한다.
 
 ## 환경 (`drone_env.py`)
 

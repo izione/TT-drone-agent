@@ -56,6 +56,7 @@ def main():
     ap.add_argument("--eval-only", action="store_true")
     ap.add_argument("--steps", type=int, default=1000)
     ap.add_argument("--batch", type=int, default=32)
+    ap.add_argument("--accum", type=int, default=4, help="the batch runs in this many parts, gradients are added up: less memory, same gradient size")
     ap.add_argument("--T", type=int, default=300, help="steps of 0.1 s per training episode")
     ap.add_argument("--pre-steps", type=int, default=2000, help="training of the belief encoder alone, 0: none")
     ap.add_argument("--p-lost", type=float, default=0.5, help="share of training steps that start with the robot out of sight")
@@ -75,9 +76,13 @@ def main():
     ap.add_argument("--eval-every", type=int, default=100)
     ap.add_argument("--branch", default=None)
     ap.add_argument("--threads", type=int, default=1)
-    ap.add_argument("--device", default="cpu")
+    ap.add_argument("--device", default="auto")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
+    if a.device == "auto":
+        a.device = "cuda" if torch.cuda.is_available() else "cpu"
+    if a.batch % a.accum:
+        ap.error("--batch must be a multiple of --accum")
     torch.set_num_threads(a.threads)
     torch.manual_seed(a.seed)
     cfg = dict(res=a.res, branch=load_branch(a.branch) if a.branch else None)
@@ -107,15 +112,23 @@ def main():
                 break
             pol.train()
             warm = int(rng.integers(a.warm[0], a.warm[1] + 1)) if rng.random() < a.p_lost else 0
-            r = loop.run(pol, lost_paths(env, rng, a.batch, warm + a.T) if warm else robot_paths(env, rng, a.batch, a.T), gen, warm)
-            loss = nll_loss(r) + a.w_view * view_loss(r["margin"])
             opt.zero_grad()
-            loss.backward()
+            loss, start = 0.0, []
+            for _ in range(a.accum):
+                B = a.batch // a.accum
+                r = loop.run(pol, lost_paths(env, rng, B, warm + a.T) if warm else robot_paths(env, rng, B, a.T), gen, warm)
+                part = (nll_loss(r) + a.w_view * view_loss(r["margin"])) / a.accum
+                part.backward()
+                loss += float(part)
+                start.append(float(r["visible"][:, 0].float().mean()))
+                del r, part                                       # frees the graph before the next part
             gn = float(nn_clip(pol.parameters()))
             if np.isfinite(gn):
                 opt.step()
             if step % 10 == 0:
-                print(f"step {step}: loss {float(loss):.3f} grad {gn:.3f} {f'after {warm} steps, visible at the start {100 * float(r["visible"][:, 0].float().mean()):.0f} %' if warm else ""} ({time.time() - t0:.0f} s)", flush=True)
+                lost = f"after {warm} steps, visible at the start {100 * np.mean(start):.0f} % " if warm else ""
+                peak = f", GPU peak {torch.cuda.max_memory_allocated() / 2 ** 30:.1f} GB" if torch.cuda.is_available() else ""
+                print(f"step {step}: loss {loss:.3f} grad {gn:.3f} {lost}({time.time() - t0:.0f} s{peak})", flush=True)
         pol.load_state_dict(torch.load(out / "best.pt")["state"])
     policies = dict(follow_mean=follow_mean, cover_mass=cover_mass, entropy_gain=entropy_gain,
                     entropy_gain_miss=partial(entropy_gain, count_miss=True))

@@ -127,6 +127,7 @@ def main():
     ap.add_argument("--p-hid", type=float, default=0.8, help="share of sequences in which the robot drives under an obstacle and out again")
     ap.add_argument("--res", type=int, default=64)
     ap.add_argument("--width", type=int, default=32)
+    ap.add_argument("--net-chunk", type=int, default=50, help="stage 3: images per network call, recomputed in the backward pass; fits 8 GB. 0: store everything (about 8 GB more at --batch 2, a little faster)")
     ap.add_argument("--val-seqs", type=int, default=32)
     ap.add_argument("--eval-every", type=int, default=250)
     ap.add_argument("--workers", type=int, default=min(4, (os.cpu_count() or 2) - 1))
@@ -196,7 +197,8 @@ def main():
         tr = float(np.mean(run)) if run else math.nan
         log.writerow([stage, step, tr, *m.values(), round(time.time() - t0)])
         fh.flush()
-        print(f"{stage} {step}: train {tr:.3f} " + " ".join(f"{k}={v:.3f}" for k, v in m.items()), flush=True)
+        print(f"{stage} {step}: train {tr:.3f} " + " ".join(f"{k}={v:.3f}" for k, v in m.items())
+              + (f" gpu_peak={torch.cuda.max_memory_allocated() / 2 ** 30:.1f}GB" if dev.type == "cuda" else "") + f" ({time.time() - t0:.0f}s)", flush=True)
         save = lambda n: save_drone_pf(out / n, pf, net_args, a.res, args=vars(a), stage=stage, step=step, metrics=m)
         save("last.pt")
         if m["nll"] < best:
@@ -250,7 +252,7 @@ def main():
     for step, b in enumerate(loader(False) if a.steps else (), 1):
         b = to_device(b, dev)
         with torch.autocast(dev.type, enabled=amp):
-            F, o = pf.scores(b["images"])
+            F, o = pf.scores(b["images"], a.net_chunk)
         r = pf(None, b["geom"], b["pose"], gen, F=F, outside=o)
         loss = dpf_loss(r, b["hidden"], a.hid_weight, pf.frame_loss(F, o, b["geom"], b["pose"]), a.aux)
         update(loss, opt, [p for p in pf.parameters() if p.requires_grad])
