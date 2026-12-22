@@ -1,0 +1,4 @@
+# Training (GPU machine). Install torch for your CUDA version first, e.g.
+#   pip install torch --index-url https://download.pytorch.org/whl/cu124
+# then:  pip install -r requirements.txt -r requirements-train.txt && pip install -e .
+torch>=2.2

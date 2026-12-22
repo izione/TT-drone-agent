@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>드론 부분 관측 시뮬레이터</title>
+<style>
+*{box-sizing:border-box}
+body{font:14px/1.5 system-ui,"Malgun Gothic",sans-serif;margin:0;background:#f4f4f2;color:#222;display:flex;min-height:100vh}
+nav{width:190px;flex:none;background:#23302a;color:#fff;padding:16px 10px}
+nav h1{font-size:14px;margin:0 8px 12px;color:#cfd8d2;font-weight:600}
+nav button{display:block;width:100%;text-align:left;background:none;border:0;color:#fff;padding:9px 10px;border-radius:5px;margin-bottom:4px}
+nav button[aria-current=page]{background:#3e8c3e;font-weight:600}
+main{flex:1;min-width:0;padding:16px}section[hidden]{display:none}
+h2{font-size:17px;margin:0 0 10px}h3{font-size:13px;margin:0 0 8px}
+.row{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
+.card{background:#fff;border:1px solid #ddd;border-radius:6px;padding:12px;min-width:0;max-width:100%}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
+main .wide{flex:3 1 460px}.side{flex:1 1 320px}.wide canvas{width:100%}
+canvas{display:block;max-width:100%;height:auto}
+button,select,input{font:inherit}.bar button,.card button,select{padding:4px 10px}
+table{border-collapse:collapse}th,td{border:1px solid #ddd;padding:5px 8px;text-align:center}
+th{background:#f4f4f2;font-weight:600}tr.on th,tr.on td{background:#fff6d6}
+td input{width:52px;text-align:right}td.x{color:#767676}.sum{font-weight:400;font-variant-numeric:tabular-nums;white-space:nowrap}.sum.bad{color:#8a1f11;font-weight:600}
+.note{color:#555;margin:8px 0 0;max-width:46em}#msg{min-height:1.5em;color:#8a1f11;margin:6px 0 0}
+#st{white-space:pre-wrap;font:13px/1.5 ui-monospace,Consolas,monospace;margin-top:10px}
+:focus-visible{outline:2px solid #1769c2;outline-offset:2px}
+@media(max-width:720px){body{display:block}nav{width:auto;display:flex;flex-wrap:wrap;padding:8px}nav h1{width:100%;margin:0 8px 6px}nav button{width:auto}}
+</style></head><body>
+<nav aria-label="시뮬레이터 목록"><h1>시뮬레이터 목록</h1>
+<button id="n-sim">관측 시뮬레이터</button><button id="n-branch">분기 분포 설정</button></nav>
+<main>
+<section id="p-branch" hidden>
+<h2>분기 분포 설정</h2>
+<div class="bar"><label>분기점 <select id="node"></select></label>
+<button id="uni1">이 분기점 균등</button><button id="uni">전체 균등</button><button id="str">전체 직진 위주 (70%)</button>
+<button id="save">JSON 저장</button><button id="open">JSON 불러오기</button><input id="file" type="file" accept=".json,application/json" hidden></div>
+<div class="row">
+<div class="card wide"><h3>지도 (분기점을 눌러 선택)</h3><canvas id="bmap" width="920" height="520" aria-label="분기점 지도"></canvas></div>
+<div class="card side"><h3 id="tt"></h3><div id="tab" style="overflow-x:auto"></div><p id="msg" role="status"></p>
+<p class="note">행은 <b>들어온 도로</b>, 열은 <b>나갈 도로</b>입니다. 행 이름 아래의 숫자는 그 행의 합계입니다. 입력한 값은 그대로 유지되며 다른 칸은 바뀌지 않습니다. 행의 <b>합이 100%</b>일 때 적용됩니다. 유턴은 없습니다.</p>
+<p class="note">합이 100%인 행은 관측 시뮬레이터에 바로 적용되고 이 브라우저에 저장됩니다. 합이 맞지 않는 행에는 마지막으로 적용된 값이 쓰입니다(지도의 화살표와 %).</p></div>
+</div></section>
+<section id="p-sim" hidden>
+<h2>관측 시뮬레이터</h2>
+<div class="bar"><button id="play">일시정지</button><button id="new">다시 시작</button>
+<label>재생 <select id="sp"><option>1</option><option selected>2</option><option>4</option><option>8</option></select>배</label>
+<label>드론 <select id="pol"><option value="pf">PF 추정 위치 추적</option><option value="patrol">무작위 순찰</option></select></label></div>
+<div class="row">
+<div class="card wide"><h3>전체 지도 (참고용)</h3><canvas id="map" width="920" height="520"></canvas>
+<p class="note">빨간 네모: 드론 시야 · 분홍 점: PF 입자 · 파란 십자: PF 추정 위치. 드론은 실제 위치가 아니라 추정 위치를 따라갑니다. 이 화면의 PF는 학습된 모델 대신 모의 검출기(5 cm 오차)를 씁니다. 드론은 로봇의 오도메트리, 동역학, 경로를 모르므로 가려지면 입자가 퍼지고 로봇을 놓칠 수 있습니다.</p></div>
+<div class="card side"><h3>드론 이미지 (필터 입력)</h3><canvas id="cam" width="__RES__" height="__RES__" style="width:320px;image-rendering:pixelated"></canvas><div id="st"></div></div>
+</div></section>
+</main>
+<script>
+const D = __DATA__, $ = i => document.getElementById(i), rgb = c => `rgb(${c})`, N = D.names;
+// ------------------------------------------------------------------ branch probabilities P[at][from][to]
+const nb = {}; for (const c of N) nb[c] = [];
+for (const [a, b] of D.edges) { nb[N[a]].push(N[b]); nb[N[b]].push(N[a]); }
+for (const c of N) nb[c].sort();
+const junctions = [...N].filter(c => nb[c].length > 2), KEY = "drone-branch-v1", exits = (j, a) => nb[j].filter(b => b !== a);
+function complete(t) {                       // as drone_env.branch_table
+  const P = {}; t = t || {};
+  for (const j in t) for (const a in t[j]) { const r = t[j][a], v = Object.values(r);
+    if (!nb[j] || !nb[j].includes(a) || Object.keys(r).some(b => b === a || !nb[j].includes(b))) throw Error(`${j}: ${a}에서 들어오는 행에 없는 도로가 있습니다`);
+    if (v.some(x => typeof x !== "number" || !isFinite(x) || x < 0) || !(v.reduce((p, q) => p + q, 0) > 0)) throw Error(`${j}: ${a}에서 들어오는 행의 값이 잘못되었습니다`); }
+  for (const j of N) { P[j] = {}; for (const a of nb[j]) { const e = exits(j, a), g = t[j] && t[j][a], s = g ? e.reduce((p, b) => p + (g[b] || 0), 0) : e.length;
+    P[j][a] = {}; for (const b of e) P[j][a][b] = (g ? g[b] || 0 : 1) / s; } }
+  return P;
+}
+let draft = {};                              // rows as typed, "at,from" -> {to: text}; P gets a row once its sum is 100 %
+const rowSum = r => Object.values(r).reduce((p, x) => p + (x === "" || !(+x >= 0) ? NaN : +x), 0), good = s => Math.abs(s - 100) < .15;  // 3 x 33.3 is fine
+let P = complete(D.branch), node = "D", from = "B";
+try { const s = localStorage.getItem(KEY); if (s) P = complete(JSON.parse(s)); } catch (_) {}
+const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(P)); } catch (_) {} };
+function setP(j, a, b, v) {                  // change one entry, rescale the rest of its row
+  const r = P[j][a], o = exits(j, a).filter(c => c !== b), s = o.reduce((p, c) => p + r[c], 0);
+  v = Math.min(1, Math.max(0, v)); for (const c of o) r[c] = s > 0 ? r[c] / s * (1 - v) : (1 - v) / o.length; r[b] = v;
+}
+const pos = c => D.nodes[N.indexOf(c)];
+function straightest(j, a) { const q = pos(j), p = pos(a), d = [q[0] - p[0], q[1] - p[1]];
+  const c = b => { const r = pos(b), u = r[0] - q[0], v = r[1] - q[1]; return (u * d[0] + v * d[1]) / Math.hypot(u, v); };
+  return exits(j, a).reduce((m, b) => c(b) > c(m) ? b : m); }
+// ------------------------------------------------------------------ lanes (exported from track.LaneGraph)
+const L = D.lanes, nSeg = 2 * D.edges.length, ends = e => { const [a, b] = D.edges[e >> 1]; return e & 1 ? [N[b], N[a]] : [N[a], N[b]]; };
+const conn = {}; L.forEach((l, i) => { if (i >= nSeg) { const [a, j] = ends(l.k[1]), b = ends(l.k[2])[1]; conn[a + j + b] = i; } });
+const len = l => l.s[l.s.length - 1];
+function at(l, s) { let a = 0, b = l.s.length - 1; while (b - a > 1) { const m = (a + b) >> 1; if (l.s[m] <= s) a = m; else b = m; }
+  const f = Math.min(1, Math.max(0, (s - l.s[a]) / (l.s[b] - l.s[a]))), g = k => l[k][a] + f * (l[k][b] - l[k][a]); return [g("x"), g("y"), g("h")]; }
+const ip = (l, v, s) => { if (typeof v === "number") return v; let a = 0, b = v.length - 1; while (b - a > 1) { const m = (a + b) >> 1; if (l.s[m] <= s) a = m; else b = m; }
+  return v[a] + cl((s - l.s[a]) / (l.s[b] - l.s[a]), 0, 1) * (v[b] - v[a]); };
+// ------------------------------------------------------------------ simulation (as drone_env.DroneEnv)
+const R = Math.random, randn = () => Math.sqrt(-2 * Math.log(1 - R())) * Math.cos(2 * Math.PI * R()), U = (a, b) => a + (b - a) * R(), cl = (x, a, b) => Math.min(b, Math.max(a, x));
+const way = () => [U(D.lo[0], D.hi[0]), U(D.lo[1], D.hi[1])];
+let S, policy = "pf";
+function seen() { const [x, y, h] = S.pose, c = Math.cos(h), s = Math.sin(h); let i = 0, o = 0, v = 0, n = 0;
+  for (let a = 0; a < 8; a++) for (let b = 0; b < 8; b++) { const p = ((a + .5) / 8 - .5) * D.robot_size, q = ((b + .5) / 8 - .5) * D.robot_size; if (Math.hypot(p, q) > D.robot_size / 2) continue; n++; const X = x + c * p - s * q, Y = y + s * p + c * q;
+    const I = Math.max(Math.abs(X - S.q[0]), Math.abs(Y - S.q[1])) <= D.fov / 2, O = D.obstacles.some(r => X >= r[0] && X <= r[2] && Y >= r[1] && Y <= r[3]); i += I; o += O; v += I && !O; }
+  return [i / n, o / n, v / n]; }
+function observe() { const p = at(L[S.lane], S.s); S.pose = p; S.v = S.rho * S.vr; }
+const limit = () => S.lane < nSeg ? ip(L[S.lane], L[S.nxt].u, S.s) : ip(L[S.lane], L[S.lane].v, S.s);
+// particle filter that steers the drone (as drone_tracker.TrackerPF)
+const NP = 600, LOW = -6, EDGE = .25;
+function pfInit(p) { const F = () => new Float64Array(NP); const f = { x: F(), y: F(), vx: F(), vy: F(), w: F().fill(1 / NP), reloc: S.pf ? S.pf.reloc : 0 };
+  for (let i = 0; i < NP; i++) { f.x[i] = p[0] + D.z_sd * randn(); f.y[i] = p[1] + D.z_sd * randn(); const v = U(0, D.guess.v_max), a = U(-Math.PI, Math.PI); f.vx[i] = v * Math.cos(a); f.vy[i] = v * Math.sin(a); } S.pf = f; }
+function pfStep(z, moved) { const f = S.pf;
+  if (moved) { let e = 0; for (const w of f.w) e += w * w;
+    if (1 / e < NP / 2) { const r = R(), n = ["x", "y", "vx", "vy"].map(k => f[k].slice()); let j = 0, c = f.w[0]; for (let i = 0; i < NP; i++) { const t = (i + r) / NP; while (c < t && j < NP - 1) c += f.w[++j]; f.x[i] = n[0][j]; f.y[i] = n[1][j]; f.vx[i] = n[2][j]; f.vy[i] = n[3][j]; } f.w.fill(1 / NP); }
+    const M = D.guess;             // generic motion: speed and direction change slowly
+    for (let i = 0; i < NP; i++) { let v = Math.abs(Math.hypot(f.vx[i], f.vy[i]) + M.v_step * randn()); if (v > M.v_max) v = 2 * M.v_max - v; const a = Math.atan2(f.vy[i], f.vx[i]) + M.h_step * randn();
+      f.vx[i] = v * Math.cos(a); f.vy[i] = v * Math.sin(a); f.x[i] += f.vx[i] * D.dt + .01 * randn(); f.y[i] += f.vy[i] * D.dt + .01 * randn(); } }
+  const lw = new Float64Array(NP); let mx = -Infinity, near = Infinity;
+  for (let i = 0; i < NP; i++) { const x = f.x[i], y = f.y[i];
+    if (z) { const d = (x - z[0]) ** 2 + (y - z[1]) ** 2; near = Math.min(near, d); lw[i] = -.5 * d / (D.z_sd ** 2 + .0025); }
+    else { const I = Math.max(Math.abs(x - S.q[0]), Math.abs(y - S.q[1])) < D.fov / 2 - EDGE, O = D.obstacles.some(r => x > r[0] - EDGE && x < r[2] + EDGE && y > r[1] - EDGE && y < r[3] + EDGE); lw[i] = I && !O ? LOW : 0; }
+    mx = Math.max(mx, lw[i]); }
+  if (z && near > .25) { pfInit(z); S.pf.reloc++; } else { let t = 0; for (let i = 0; i < NP; i++) t += f.w[i] *= Math.exp(lw[i] - mx); for (let i = 0; i < NP; i++) f.w[i] /= t; }
+  const g = S.pf, E = [0, 0, 0, 0]; for (let i = 0; i < NP; i++) { const w = g.w[i]; E[0] += w * g.x[i]; E[1] += w * g.y[i]; E[2] += w * g.vx[i]; E[3] += w * g.vy[i]; } S.est = E; }
+function sense(moved) {    // flags, detection -> filter (no odometry: the drone does not know how the robot moves)
+  flags(); const p = S.pose;
+  pfStep(S.vis ? [p[0] + D.z_sd * randn(), p[1] + D.z_sd * randn()] : null, moved); }
+function flags() { const [i, o, v] = seen(), t = D.vis_thresh; S.inView = i >= t; S.occ = o > 1 - t; S.vis = v >= t; }
+function reset() { do { S = { lane: Math.floor(R() * nSeg), rho: cl(1 + D.rho_sd * randn(), .7, 1.3), t: 0, w: [0, 0], turns: [] };
+    S.s = U(0, len(L[S.lane])); S.nxt = branchTo(S.lane); S.vr = limit(); observe(); S.q = [S.pose[0], S.pose[1]]; } while (seen()[2] < 1);
+  S.goal = way(); pfInit(S.q); sense(false); }
+function branchTo(e) { const [a, j] = ends(e), r = P[j][a], o = exits(j, a); let u = R(), b = o.filter(c => r[c] > 0).pop();
+  for (const c of o) { if (u < r[c]) { b = c; break; } u -= r[c]; } if (o.length > 1) S.turns.push([a, j, b, r[b]]); return conn[a + j + b]; }
+function step() {
+  let c; const cap = (v, m) => { const n = Math.hypot(...v), k = n > m ? m / n : 1; return [v[0] * k, v[1] * k]; };
+  if (policy === "pf") c = [S.est[0] - S.q[0] + S.est[2], S.est[1] - S.q[1] + S.est[3]];
+  else { c = [S.goal[0] - S.q[0], S.goal[1] - S.q[1]]; if (Math.hypot(...c) < .5) { S.goal = way(); c = [S.goal[0] - S.q[0], S.goal[1] - S.q[1]]; } }
+  c = cap(c, D.v_max); const dv = cap([c[0] - S.w[0], c[1] - S.w[1]], D.a_max * D.dt);
+  for (const k of [0, 1]) { const n = cl(S.q[k] + (S.w[k] + dv[k]) * D.dt, D.lo[k], D.hi[k]); S.w[k] = (n - S.q[k]) / D.dt; S.q[k] = n; }
+  S.s += S.rho * S.vr * D.dt;
+  while (S.s >= len(L[S.lane])) { S.s -= len(L[S.lane]); if (S.lane < nSeg) S.lane = S.nxt; else { S.lane = L[S.lane].k[2]; S.nxt = branchTo(S.lane); } }
+  S.vr = Math.min(limit(), S.vr + D.a_acc * D.dt); S.t += D.dt; observe(); sense(true);
+}
+// ------------------------------------------------------------------ drawing (order as DroneEnv.render)
+function scene(g, W, H, cx, cy, fw, p, dim) {
+  const k = W / fw, X = x => (x - cx) * k + W / 2, Y = y => (cy - y) * k + H / 2;
+  g.fillStyle = rgb(D.colors.background); g.fillRect(0, 0, W, H);
+  g.strokeStyle = rgb(D.colors.road); g.lineWidth = D.road_width * k; g.lineCap = "round";
+  for (const [a, b] of D.edges) { g.beginPath(); g.moveTo(X(D.nodes[a][0]), Y(D.nodes[a][1])); g.lineTo(X(D.nodes[b][0]), Y(D.nodes[b][1])); g.stroke(); }
+  if (p) { const r = D.robot_size * k; g.fillStyle = rgb(D.colors.robot); g.beginPath(); g.arc(X(p[0]), Y(p[1]), r / 2, 0, 7); g.fill(); }
+  g.globalAlpha = dim ? .45 : 1; g.fillStyle = rgb(D.colors.obstacle);
+  for (const [a, b, c, d] of D.obstacles) g.fillRect(X(a), Y(d), (c - a) * k, (d - b) * k);
+  g.globalAlpha = 1; return [X, Y, k];
+}
+function badge(g, x, y, t, bg, fg, r) { g.beginPath(); g.arc(x, y, r, 0, 7); g.fillStyle = bg; g.fill(); g.lineWidth = 2; g.strokeStyle = "#fff"; g.stroke();
+  g.fillStyle = fg; g.font = `bold ${r * 1.15}px system-ui`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(t, x, y + 1); }
+function drawSim() {
+  const m = $("map"), g = m.getContext("2d"), p = S.pose, q = S.q, f = D.fov, [X, Y, k] = scene(g, m.width, m.height, ...D.center, D.width, p);
+  for (const c of N) badge(g, X(pos(c)[0]), Y(pos(c)[1]), c, "rgba(35,48,42,.75)", "#fff", 10);
+  g.strokeStyle = "#d0021b"; g.lineWidth = 3; g.strokeRect(X(q[0] - f / 2), Y(q[1] + f / 2), f * k, f * k);
+  g.beginPath(); g.arc(X(q[0]), Y(q[1]), 4, 0, 7); g.fillStyle = "#d0021b"; g.fill();
+  if (S.occ) { const r = D.robot_size * k; g.setLineDash([4, 3]); g.lineWidth = 2; g.strokeStyle = "#000"; g.beginPath(); g.arc(X(p[0]), Y(p[1]), r / 2, 0, 7); g.stroke(); g.setLineDash([]); }
+  g.fillStyle = "rgba(255,0,200,.55)"; for (let i = 0; i < NP; i += 2) g.fillRect(X(S.pf.x[i]) - 1.5, Y(S.pf.y[i]) - 1.5, 3, 3);
+  const ex = X(S.est[0]), ey = Y(S.est[1]); g.strokeStyle = "#0050ff"; g.lineWidth = 3; g.beginPath(); g.moveTo(ex - 9, ey); g.lineTo(ex + 9, ey); g.moveTo(ex, ey - 9); g.lineTo(ex, ey + 9); g.stroke();
+  const c = $("cam"), cg = c.getContext("2d", { willReadFrequently: true }); scene(cg, c.width, c.height, q[0], q[1], f, p);
+  if (!S.noise || S.noiseT !== S.t) { S.noiseT = S.t; S.noise = Float32Array.from({ length: c.width * c.height * 3 }, () => D.noise * randn()); }
+  const im = cg.getImageData(0, 0, c.width, c.height); for (let i = 0, k = 0; i < im.data.length; i += 4) for (let j = 0; j < 3; j++) im.data[i + j] += S.noise[k++]; cg.putImageData(im, 0, 0);
+  $("st").textContent = `${S.vis ? "로봇 보임" : S.occ ? "안 보임: 장애물 아래" : "안 보임: 드론 시야 밖"}\n시간 ${S.t.toFixed(1)} s\n속도 ${S.v.toFixed(2)} m/s\n` +
+    `로봇 (${p[0].toFixed(1)}, ${p[1].toFixed(1)}) m\n드론 (${q[0].toFixed(1)}, ${q[1].toFixed(1)}) m\nPF 추정 (${S.est[0].toFixed(1)}, ${S.est[1].toFixed(1)}) m, 오차 ${Math.hypot(S.est[0] - p[0], S.est[1] - p[1]).toFixed(2)} m\n정한 분기 (최근 순)\n` +
+    (S.turns.slice(-4).reverse().map(([a, j, b, r]) => `  ${a} → ${j} → ${b}  (확률 ${(100 * r).toFixed(0)}%)`).join("\n") || "  없음");
+}
+let hit;
+function drawBranch() {
+  const m = $("bmap"), g = m.getContext("2d"), [X, Y] = scene(g, m.width, m.height, ...D.center, D.width, null, true); hit = [X, Y];
+  const q = pos(node), a = pos(from), dir = (u, v) => { const n = Math.hypot(v[0] - u[0], v[1] - u[1]); return [(v[0] - u[0]) / n, (v[1] - u[1]) / n]; };
+  const arrow = (s, e, w, c) => { const t = Math.atan2(Y(e[1]) - Y(s[1]), X(e[0]) - X(s[0])), h = w + 9, x = X(e[0]), y = Y(e[1]); g.strokeStyle = g.fillStyle = c; g.lineWidth = w; g.lineCap = "butt";
+    g.beginPath(); g.moveTo(X(s[0]), Y(s[1])); g.lineTo(x - h * Math.cos(t), y - h * Math.sin(t)); g.stroke();
+    g.beginPath(); g.moveTo(x, y); for (const k of [2.6, -2.6]) g.lineTo(x + h * 1.3 * Math.cos(t + k), y + h * 1.3 * Math.sin(t + k)); g.fill(); };
+  const I = dir(a, q), z = D.width / 31, out = (k, d) => [q[0] + k * z * d[0], q[1] + k * z * d[1]]; arrow(out(-3.6, I), out(-.8, I), 6, "#1769c2");
+  for (const b of exits(node, from)) { const p = P[node][from][b], d = dir(q, pos(b)), e = out(3.4, d); if (p > 0) arrow(out(.8, d), e, 2 + 12 * p, "#c2410c");
+    const t = `${b} ${(100 * p).toFixed(0)}%`, x = X(e[0]) + 24 * d[0], y = Y(e[1]) - 24 * d[1]; g.font = "bold 15px system-ui"; g.textAlign = "center"; g.textBaseline = "middle";
+    const w = g.measureText(t).width + 10; g.fillStyle = "#fff"; g.fillRect(x - w / 2, y - 11, w, 22); g.fillStyle = "#7a2908"; g.fillText(t, x, y + 1); }
+  for (const c of N) { const j = nb[c].length > 2; badge(g, X(pos(c)[0]), Y(pos(c)[1]), c, c === node ? "#c2410c" : j ? "#23302a" : "#777", "#fff", j ? 15 : 11); }
+}
+function table() {
+  $("node").value = node; $("tt").textContent = `분기점 ${node}의 전이 행렬 (%)`;
+  $("tab").innerHTML = `<table><tr><th>진입 / 합계</th>${nb[node].map(b => `<th>→ ${b}</th>`).join("")}</tr>` + nb[node].map(a => `<tr data-a="${a}"><th>${a} →<div class="sum"></div></th>` + nb[node].map(b => a === b ? `<td class="x">–</td>` :
+    `<td><input type="number" min="0" max="100" step="5" data-a="${a}" data-b="${b}" aria-label="${a}에서 들어와 ${b}로 나갈 확률 (%)"></td>`).join("") + "</tr>").join("") + "</table>"; values();
+}
+function values() {                          // show typed rows as typed, the others from P; never rewrites what was typed
+  $("tab").querySelectorAll("tr[data-a]").forEach(r => { const a = r.dataset.a, d = draft[[node, a]]; let t = 100;
+    r.querySelectorAll("input").forEach(i => { const v = d ? d[i.dataset.b] : String(+(100 * P[node][a][i.dataset.b]).toFixed(1)); if (i.value !== v) i.value = v; });
+    if (d) t = rowSum(d); const c = r.querySelector(".sum"), ok = good(t);
+    c.textContent = isNaN(t) ? "값 확인" : +t.toFixed(1) + "%"; c.classList.toggle("bad", !ok); c.title = ok ? "" : "합이 100%가 아니어서 적용되지 않았습니다";
+    r.classList.toggle("on", a === from); });
+  drawBranch(); }
+function choose(j) { node = j; if (!nb[j].includes(from)) from = nb[j][0]; $("msg").textContent = ""; table(); }
+const changed = t => { draft = {}; keep(); $("msg").textContent = t || ""; values(); };
+$("tab").addEventListener("focusin", x => { if (x.target.dataset.a) { from = x.target.dataset.a; values(); } });
+$("tab").addEventListener("click", x => { const r = x.target.closest("tr[data-a]"); if (r) { from = r.dataset.a; values(); } });
+$("tab").addEventListener("input", x => { const a = x.target.dataset.a, d = draft[[node, a]] = {}; x.target.closest("tr").querySelectorAll("input").forEach(i => { d[i.dataset.b] = i.value; });
+  const t = rowSum(d); if (good(t)) { for (const b in d) P[node][a][b] = +d[b] / t; keep(); } $("msg").textContent = ""; values(); });
+junctions.forEach(c => { const o = document.createElement("option"); o.value = o.textContent = c; $("node").appendChild(o); });
+$("node").onchange = x => choose(x.target.value);
+$("bmap").onclick = x => { const m = $("bmap"), r = m.getBoundingClientRect(), k = m.width / r.width, u = (x.clientX - r.left) * k, v = (x.clientY - r.top) * k;
+  const c = junctions.find(c => Math.hypot(hit[0](pos(c)[0]) - u, hit[1](pos(c)[1]) - v) < 26); if (c) choose(c); };
+$("uni1").onclick = () => { P[node] = complete()[node]; for (const a of nb[node]) delete draft[[node, a]]; keep(); $("msg").textContent = ""; values(); };
+$("uni").onclick = () => { P = complete(); changed(); };
+$("str").onclick = () => { P = complete(); for (const j of junctions) for (const a of nb[j]) setP(j, a, straightest(j, a), .7); changed(); };
+$("save").onclick = () => { const bad = Object.keys(draft).filter(k => !good(rowSum(draft[k]))).map(k => k.replace(",", "의 ") + " →");
+  if (bad.length) { $("msg").textContent = `저장하지 않았습니다. 합이 100%가 아닌 행: ${bad.join(", ")}`; return; }
+  const u = URL.createObjectURL(new Blob([JSON.stringify(P, null, 1)], { type: "application/json" })), a = document.createElement("a"); a.href = u; a.download = "branch.json"; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1000); };
+$("open").onclick = () => $("file").click();
+$("file").onchange = async x => { const f = x.target.files[0]; if (!f) return; try { P = complete(JSON.parse(await f.text())); changed("불러왔습니다."); } catch (e) { $("msg").textContent = "불러오지 못했습니다: " + e.message; } x.target.value = ""; };
+// ------------------------------------------------------------------ pages and loop
+let page, on = true, last = 0, acc = 0;
+function show(p) { page = p; for (const q of ["branch", "sim"]) { $("p-" + q).hidden = q !== p; q === p ? $("n-" + q).setAttribute("aria-current", "page") : $("n-" + q).removeAttribute("aria-current"); } p === "sim" ? drawSim() : table(); scrollTo(0, 0); }
+$("n-branch").onclick = () => show("branch"); $("n-sim").onclick = () => show("sim");
+$("play").onclick = () => { on = !on; $("play").textContent = on ? "일시정지" : "재생"; };
+$("new").onclick = () => { reset(); drawSim(); };
+$("pol").onchange = x => { policy = x.target.value; };
+function loop(now) { const d = Math.min(.2, (now - last) / 1000); last = now;
+  if (on && page === "sim") { acc += d * +$("sp").value / D.dt; let n = Math.floor(acc); acc -= n; if (n) { while (n--) step(); drawSim(); } }
+  requestAnimationFrame(loop); }
+reset(); show("sim"); requestAnimationFrame(loop);
+</script></body></html>

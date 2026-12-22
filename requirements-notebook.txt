@@ -1,0 +1,5 @@
+# colab/*.ipynb on an own machine
+jupyterlab>=4
+ipywidgets>=8
+matplotlib>=3.7
+pillow>=10

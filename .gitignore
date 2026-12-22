@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.egg-info/
+data/
+.pytest_cache/
+.ipynb_checkpoints/
+.claude/
+runs/
+runs_obs/
+results/
+_archive/
+# written by the notebooks
+colab/agv_occsim/
+*.pt
+*.npz
